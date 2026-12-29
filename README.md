@@ -35,7 +35,7 @@ The local cases run pinned Ritual contracts in Foundry with amounts chosen for t
 
 On 29 December 2026, 1,200 random windows of 2,000 blocks held 7,204 settled jobs from nine request families. All of them reconciled. For 73 jobs picked among those that ran alone on their sponsor's account, the replayed cost equals the drop in the sponsor's onchain balance.
 
-Every one of the 2,314 callbacks in that sample succeeded, so `callback_failed` is only tested locally. Another 909 jobs had expired. This version gives expired jobs no cost. More than half of the sampled jobs name a traffic generator in their input, so most of this is test traffic.
+Every one of the 2,314 callbacks in that sample succeeded, so `callback_failed` is only tested locally. Another 909 jobs had expired. This version gives them no cost, although [one of them](https://explorer.ritualfoundation.org/tx/0x69861507822be866222b849905a2785cf3903c7622c6e44903fd82881bf6c638) had already paid 0.010005 RITUAL for its first phase and never got a result. More than half of the sampled jobs name a traffic generator in their input, so most of this is test traffic.
 
 ```sh
 python3 integration/live.py                # both stored jobs, under a minute
