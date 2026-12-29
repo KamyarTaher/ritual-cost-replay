@@ -1,0 +1,24 @@
+[project]
+name = "ritual-cost-replay"
+version = "0.1.0"
+requires-python = ">=3.9"
+description = "Reconcile Ritual Chain escrow payments and callback refunds from JSON-RPC receipts"
+license = "MIT"
+dependencies = []
+
+[project.scripts]
+ritual-cost = "ritual_cost.__main__:main"
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["ritual_cost"]
+
+[tool.ruff]
+target-version = "py39"
+line-length = 104
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "B", "UP", "RUF", "PLW1510"]
