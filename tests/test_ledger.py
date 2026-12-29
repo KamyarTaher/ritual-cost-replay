@@ -99,23 +99,45 @@ class BalanceTests(unittest.TestCase):
                 event(d, 0, "JobAdded")["topics"][3] = "0x" + word(number)
                 self.assertEqual(audit(d)["family"], name)
 
-    def test_callback_layouts_from_tracker(self):
+    def test_jobs_settled_on_chain_784(self):
+        # Each cost equals the sponsor's onchain balance change, read by integration/live.py.
+        for case, family, net, value in [
+            ("live-agent", "persistent_agent", 18500015137850078440, 184 * 10**17),
+            ("live-image", "image", 51535479700532328, 0),
+        ]:
+            with self.subTest(case=case):
+                out = audit(example(case))
+                self.assertEqual((out["family"], out["netCostWei"]), (family, str(net)))
+                self.assertEqual(out["callback"]["valueWei"], str(value))
+                self.assertEqual(out["outcome"], "callback_succeeded")
+
+    def test_agent_job_without_callback_is_unsupported(self):
+        for code in (0x80C, 0x820):
+            d = example("live-agent")
+            event(d, 0, "JobAdded")["topics"][3] = "0x" + word(code)
+            update(event(d, 0, "JobAdded"), 10 + 4, 0)
+            with self.subTest(code=code), self.assertRaisesRegex(InvalidEvidence, "without a callback"):
+                audit(d)
+
+    def test_callback_layouts(self):
         # Exercise each field offset independently of the implementation's lookup table.
         for code, deadline, start in [
             (0x805, 8, 10),
             (0x806, 8, 9),
             (0x807, 12, 13),
-            (0x80C, 8, 10),
+            (0x80C, 3, 5),
             (0x818, 8, 10),
             (0x819, 8, 10),
             (0x81A, 8, 10),
-            (0x820, 7, 8),
+            (0x820, 3, 5),
         ]:
             with self.subTest(code=code):
                 d = example()
                 added = event(d, 0, "JobAdded")
                 added["topics"][3] = "0x" + word(code)
                 fields = [0] * start + [0x6060, 1 << 224, 100000, 3000000000, 10**9, 10**16]
+                if code in (0x80C, 0x820):
+                    fields[4] = 1
                 fields[deadline] = 200
                 if code == 0x80C:
                     fields[-1] = 0
@@ -150,7 +172,7 @@ class RejectionTests(unittest.TestCase):
         self.assertEqual(set(v[0] for v in LAYOUTS.values()), {TRACKER, WALLET, DELIVERY, SCHEDULER})
 
     def test_every_required_event_matters(self):
-        for case in ("text", "image", "declined", "scheduled"):
+        for case in ("text", "image", "declined", "scheduled", "live-agent", "live-image"):
             for phase, receipt in enumerate(example(case)["receipts"]):
                 for i, log in enumerate(receipt["logs"]):
                     name = TOPICS.get(log["topics"][0])
@@ -190,6 +212,7 @@ class RejectionTests(unittest.TestCase):
             {"transactionHash": "0x123"},
             {"logs": None},
             {"logs": []},
+            {"logs": ["0x"]},
             {"blockHash": None},
         ):
             with self.subTest(change=change):
@@ -241,6 +264,10 @@ class RejectionTests(unittest.TestCase):
     def test_corrupted_abi_data(self):
         for name, phase, key, bad in [
             ("JobAdded", 0, "data", "0x"),
+            ("JobAdded", 0, "data", "0x" + word(9 * 32) * 9),
+            ("Settled", 1, "data", "0x"),
+            ("Settled", 1, "data", "0x" + "0" * 63),
+            ("Settled", 1, "data", "0x" + "zz" * 32),
             ("Delivered", 2, "data", "0x01"),
             ("Settled", 1, "topics", None),
             ("JobRemoved", 2, "data", "0x" + word(0)),
@@ -282,6 +309,107 @@ class RejectionTests(unittest.TestCase):
             update(event(d, phase, name), index, value)
             with self.subTest(name=name, index=index, value=value), self.assertRaises(InvalidEvidence):
                 audit(d)
+
+    def test_consistent_forgeries_hit_their_own_rule(self):
+        # Each edit keeps the other fields coherent, so one specific check has to catch it.
+        def words(phase, name, *pairs, index=0):
+            return lambda d: [update(event(d, phase, name, index), i, n) for i, n in pairs]
+
+        def topic(phase, name, i, n, index=0):
+            return lambda d: event(d, phase, name, index)["topics"].__setitem__(i, "0x" + word(n))
+
+        def both(*edits):
+            return lambda d: [edit(d) for edit in edits]
+
+        def foreign_credit(d):
+            log = copy.deepcopy(event(d, 1, "EscrowPaymentCredited"))
+            log["topics"][1] = "0x" + word(71)
+            d["receipts"][1]["logs"].append(dict(log, logIndex="0x9"))
+
+        def extra_credit(d):
+            logs = d["receipts"][2]["logs"]
+            logs.insert(0, copy.deepcopy(logs[0]))
+            for i, log in enumerate(logs):
+                log["logIndex"] = hex(i)
+
+        gas = int(audit(example())["gasRefundWei"])
+        failed_gas = int(audit(example("declined"))["gasRefundWei"])
+        credit = "EscrowPaymentCredited"
+        for case, edit, message in [
+            ("image", lambda d: d.update(receipts=d["receipts"][:1]), "two or three receipts"),
+            ("image", lambda d: retag(d["receipts"][2], blockNumber="0x65"), "out of order"),
+            ("image", words(0, "JobAdded", (0, 99)), "commitment height"),
+            ("text", both(words(0, "JobAdded", (7, 501)), words(0, "EscrowReserved", (1, 601))), "TTL"),
+            ("text", words(0, "EscrowReserved", (1, 131)), "reservation expiry"),
+            ("text", topic(0, "EscrowReserved", 2, 0), "missing sponsor"),
+            ("text", topic(0, "JobAdded", 1, 0), "missing sponsor or executor"),
+            ("text", topic(0, "JobAdded", 3, 0x803), "unsupported precompile"),
+            ("text", topic(0, "JobAdded", 1, 2**160), "invalid address"),
+            ("text", topic(1, "JobRemoved", 3, 2), "invalid boolean"),
+            ("text", lambda d: event(d, 1, "JobRemoved")["topics"].pop(), "topic count"),
+            ("text", foreign_credit, "belongs to another job"),
+            (
+                "text",
+                both(words(1, credit, (0, 4 * 10**15)), words(1, credit, (0, 0), index=1)),
+                "credit count or value",
+            ),
+            ("image", extra_credit, "credit count or value"),
+            ("image", topic(2, credit, 2, int(DELIVERY, 16)), "ambiguous callback credit"),
+            (
+                "image",
+                both(topic(2, credit, 2, int(DELIVERY, 16)), topic(2, credit, 2, 9, index=1)),
+                "ambiguous callback credit",
+            ),
+            ("image", topic(2, credit, 2, 9, index=1), "extra executor credit"),
+            (
+                "image",
+                both(
+                    words(2, credit, (0, 2 * 10**16 - 1)),
+                    words(2, credit, (0, 10**16 + 2 * 10**14 + 1), index=1),
+                ),
+                "conflicts with gas terms",
+            ),
+            (
+                "image",
+                both(words(2, "GasRefund", (0, gas + 1)), words(2, "Delivered", (2, gas + 1))),
+                "wrong unused gas refund",
+            ),
+            (
+                "declined",
+                both(words(2, "GasRefund", (0, failed_gas)), words(2, "Delivered", (3, 0))),
+                "wrong callback value refund",
+            ),
+            ("image", words(0, "JobAdded", (20, 2**160)), "invalid callback ABI"),
+            ("image", words(0, "JobAdded", (24, 2**128)), "invalid callback gas"),
+            ("live-agent", topic(0, "JobAdded", 3, 0x80C), "requires zero callback value"),
+            ("scheduled", topic(0, "ScheduledAsyncInFlight", 1, 1), "disagree"),
+            ("scheduled", words(0, "ScheduledAsyncCommitted", (1, 7)), "inconsistent scheduled job"),
+            ("scheduled", words(0, "JobAdded", (3, 5)), "inconsistent scheduled job"),
+        ]:
+            with self.subTest(case=case, message=message):
+                d = example(case)
+                edit(d)
+                with self.assertRaisesRegex(InvalidEvidence, message):
+                    audit(d)
+
+    def test_malformed_job_input(self):
+        def replace(d, length, tail):
+            log = event(d, 0, "JobAdded")
+            log["data"] = log["data"][: 2 + 9 * 64] + word(length) + tail
+
+        for length, tail, message in [
+            (10272, word(0) * 321, "invalid input length"),
+            (64, word(0), "invalid input length"),
+            (31, word(1), "nonzero input padding"),
+            (15 * 32, word(0) * 15, "missing callback config"),
+        ]:
+            with self.subTest(length=length, message=message):
+                d = example()
+                replace(d, length, tail)
+                with self.assertRaisesRegex(InvalidEvidence, message):
+                    audit(d)
+        with self.assertRaisesRegex(InvalidEvidence, "evidence object"):
+            audit([])
 
     def test_short_removed_incomplete(self):
         d = example("text")

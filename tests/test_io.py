@@ -88,8 +88,14 @@ class PublicReads(unittest.TestCase):
             read_job(self.hashes, call=self.call)
 
     def test_wrong_transaction_position(self):
-        self.headers["0x64"]["transactions"] = []
-        with self.assertRaisesRegex(InvalidEvidence, "index"):
+        for transactions in ([], None, ["0x" + "15" * 32]):
+            self.headers["0x64"]["transactions"] = transactions
+            with self.subTest(txs=transactions), self.assertRaisesRegex(InvalidEvidence, "index"):
+                read_job(self.hashes, call=self.call)
+
+    def test_provider_returned_another_block(self):
+        self.headers["0x64"] = {**self.headers["0x64"], "number": "0x63"}
+        with self.assertRaisesRegex(InvalidEvidence, "height"):
             read_job(self.hashes, call=self.call)
 
     @patch("ritual_cost.rpc.http.client.HTTPSConnection")
@@ -107,7 +113,7 @@ class PublicReads(unittest.TestCase):
         response.read.return_value = json.dumps(expected).encode()
         self.assertEqual(request("eth_chainId"), "0x310")
         client.close.assert_called_once()
-        for changes in [{"id": False}, {"id": 2}, {"jsonrpc": "1.0"}, {"error": {}}, {"result": None}]:
+        for changes in [{"id": True}, {"id": 2}, {"jsonrpc": "1.0"}, {"error": {}}, {"result": None}]:
             response.read.return_value = json.dumps({**expected, **changes}).encode()
             with self.subTest(changes=changes), self.assertRaises(InvalidEvidence):
                 request("eth_chainId")

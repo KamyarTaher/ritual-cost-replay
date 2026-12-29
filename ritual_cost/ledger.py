@@ -9,16 +9,20 @@ from .events import CHAIN, DELIVERY, GENESIS, Event, Receipt, hex_data, parse_re
 SHORT = {0x0801: "http", 0x0802: "llm", 0x081B: "dkms"}
 # Family, phase-two deadline word, first delivery-config word in precompile input.
 # AsyncJobTracker._extractPhase2Deadline and _deliveryStartOffset, zero-based.
+# The two agent families follow the 13-field AgentAsyncEnvelope that chain 784 settles.
+# The public tracker source still reads their earlier request format.
 LONG = {
     0x0805: ("long_http", 8, 10),
     0x0806: ("zk", 8, 9),
     0x0807: ("fhe", 12, 13),
-    0x080C: ("sovereign_agent", 8, 10),
+    0x080C: ("sovereign_agent", 3, 5),
     0x0818: ("image", 8, 10),
     0x0819: ("audio", 8, 10),
     0x081A: ("video", 8, 10),
-    0x0820: ("persistent_agent", 7, 8),
+    0x0820: ("persistent_agent", 3, 5),
 }
+AGENTS = (0x080C, 0x0820)
+CALLBACK_ENABLED = 4
 
 
 @dataclass(frozen=True)
@@ -37,6 +41,8 @@ def callback_config(job: Event, settled_block: int) -> Callback:
     def word(index: int) -> int:
         return int.from_bytes(job.payload[32 * index : 32 * (index + 1)], "big")
 
+    if job["precompile"] in AGENTS:
+        require(word(CALLBACK_ENABLED) == 1, "agent job without a callback is unsupported")
     offset = word(deadline_at)
     target, selector, limit, max_fee, priority, value = map(word, range(start, start + 6))
     require(1 <= offset <= 70_000, "invalid delivery deadline")
@@ -212,6 +218,7 @@ def audit(bundle: dict, max_net_wei: int | None = None) -> dict:
             "target": f"0x{config.target:040x}",
             "deadlineBlock": config.deadline,
             "gasConsumed": delivered["gasUsed"],
+            "valueWei": str(config.value),
         }
     gross = first["paid"] + second_paid
     require(gross + final["refund"] == reserve["amount"], "reserve does not reconcile")

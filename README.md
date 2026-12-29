@@ -1,32 +1,48 @@
 # Ritual Cost Replay
 
-How much did a Ritual Chain job cost its sponsor, and did its callback run successfully?
+[![CI](https://github.com/KamyarTaher/ritual-cost-replay/actions/workflows/ci.yml/badge.svg)](https://github.com/KamyarTaher/ritual-cost-replay/actions/workflows/ci.yml)
 
-A settlement transaction can succeed when the application callback reverts. The wallet also credits unused callback gas separately from the escrow close. A dashboard that relies on transaction status or sums only the settlement amounts can get both answers wrong.
+What did a Ritual Chain job take from its sponsor's wallet, and did its callback run?
 
-Cost Replay reads the raw logs from two or three JSON-RPC receipts. It ties the job to the same sponsor, checks the credits and refunds in integer wei, and returns a JSON report with a process exit code. It uses Python 3.9+ and the standard library. Offline replay needs no node, signer, API key or model.
+Take [this agent job](https://explorer.ritualfoundation.org/tx/0x6617cd150f5766793800313af99b86da7f35b5087f70ad79aa6f03556fbf4a9f) on chain 784. The `totalAmount` fields of its two settlement receipts add up to 0.100014 RITUAL. The sponsor's balance fell by 18.500015, because the job also sent 18.4 RITUAL with its callback. The balance misleads while a job is running too. For [this image job](https://explorer.ritualfoundation.org/tx/0x1ed206c61d5a48a8750dd9fd0f728f655e8862bc84472cb19d5c47be9c99f839), the wallet set aside 2.2245 RITUAL and the final cost was 0.0515.
 
-## Try it locally
+Cost Replay reads the two or three system receipts of a job. It matches the events of the wallet, tracker, delivery and scheduler contracts, checks every credit and refund in integer wei, and returns a JSON report with a process exit code. It uses Python 3.9+ and the standard library. Offline replay needs no node, signer, API key or model.
 
-Run these commands from the repository root.
+## Try it
 
 ```sh
-python3 -m ritual_cost audit examples/text.json
-python3 -m ritual_cost audit examples/scheduled.json
-python3 -m ritual_cost audit examples/image.json --max-net-wei 36000000000000000
+git clone https://github.com/KamyarTaher/ritual-cost-replay
+cd ritual-cost-replay
+python3 -m ritual_cost audit examples/live-agent.json
+python3 -m ritual_cost audit examples/live-image.json --max-net-wei 52000000000000000
 python3 -m ritual_cost audit examples/declined.json
 ```
 
-The last command deliberately exits 1. All three outer receipts in that file have status `0x1`. The contract declined the result. The sponsor recovered the callback value and unused gas and still spent 25,020,612,000,000,000 wei.
+The last command deliberately exits 1. All three receipts in that file have status `0x1`, yet the contract declined the result. The sponsor recovered the callback value and the unused gas and still paid 25,020,612,000,000,000 wei.
 
-| Local EVM case | Net escrow cost in wei | Outcome | Exit |
-| --- | ---: | --- | ---: |
-| [Text](examples/text.json) | 5000000000000000 | `short_settled` | 0 |
-| [Scheduled text](examples/scheduled.json) | 4000000000000000 | `short_settled` | 0 |
-| [Image callback](examples/image.json) | 35020014000000000 | `callback_succeeded` | 0 |
-| [Declined image callback](examples/declined.json) | 25020612000000000 | `callback_failed` | 1 |
+| Case | Source | Net cost in wei | Outcome | Exit |
+| --- | --- | ---: | --- | ---: |
+| [Persistent agent](examples/live-agent.json) | Chain 784 | 18500015137850078440 | `callback_succeeded` | 0 |
+| [Image](examples/live-image.json) | Chain 784 | 51535479700532328 | `callback_succeeded` | 0 |
+| [Text](examples/text.json) | Local EVM | 5000000000000000 | `short_settled` | 0 |
+| [Scheduled text](examples/scheduled.json) | Local EVM | 4000000000000000 | `short_settled` | 0 |
+| [Image callback](examples/image.json) | Local EVM | 35020014000000000 | `callback_succeeded` | 0 |
+| [Declined image callback](examples/declined.json) | Local EVM | 25020612000000000 | `callback_failed` | 1 |
 
-These are controlled test amounts. All four cases execute pinned Ritual contracts locally. RPC headers are synthetic, executor registration is simulated, and no model runs. The numbers are unsuitable for estimating current model prices.
+The local cases run pinned Ritual contracts in Foundry with amounts chosen for the test. Their RPC headers are synthetic, executor registration is simulated, and no model runs. They say nothing about current prices.
+
+## Tested on past jobs
+
+On 29 December 2026, 1,200 random windows of 2,000 blocks held 7,204 settled jobs from nine request families. All of them reconciled. For 73 jobs picked among those that ran alone on their sponsor's account, the replayed cost equals the drop in the sponsor's onchain balance.
+
+Every one of the 2,314 callbacks in that sample succeeded, so `callback_failed` is only tested locally. Another 909 jobs had expired. This version gives expired jobs no cost. More than half of the sampled jobs name a traffic generator in their input, so most of this is test traffic.
+
+```sh
+python3 integration/live.py                # both stored jobs, under a minute
+python3 integration/live.py --sample 1200  # the same random windows, about 20 minutes
+```
+
+The first command downloads the receipts again, compares them with the stored files and checks each cost against `availableBalance` before and after the job. Both read the public RPC at two requests per second at most.
 
 ## Use the result in CI
 
@@ -43,24 +59,28 @@ import json
 from pathlib import Path
 from ritual_cost import audit
 
-bundle = json.loads(Path("examples/image.json").read_bytes())
-report = audit(bundle, max_net_wei=35_020_013_999_999_999)
+bundle = json.loads(Path("examples/live-image.json").read_bytes())
+report = audit(bundle, max_net_wei=51_535_479_700_532_327)
 assert report["reasons"] == ["budget_exceeded"]  # one wei over
 ```
 
 ## Check a known job
 
-`check-chain` and `read` explicitly use the [official RPC](https://docs.ritualfoundation.org/#quickstart). Use the **system transaction hashes** in order. A job ID or the original user's transaction hash alone is insufficient.
+`check-chain` and `read` use the [official RPC](https://docs.ritualfoundation.org/#quickstart). Give `read` the hashes of the system transactions in order: commitment, settlement and, for two-phase jobs, delivery.
 
 ```sh
 python3 -m ritual_cost check-chain
-python3 -m ritual_cost read "$COMMITMENT_TX" "$SETTLEMENT_TX"
-python3 -m ritual_cost read "$COMMITMENT_TX" "$SETTLEMENT_TX" "$DELIVERY_TX"
+python3 -m ritual_cost read \
+  0xa0736d07751e430bdacf805b10794e214d15d7131095ee2efde3ee0e347c79fd \
+  0xb5d49283a151b70d07319822ffb0180f95d8114136b52516615e7d7ba127005d \
+  0x6617cd150f5766793800313af99b86da7f35b5087f70ad79aa6f03556fbf4a9f
 ```
+
+A job ID or the user's own transaction hash is not enough. Settlement and delivery receipts name their commitment in `commitmentTx`.
 
 The client checks chain ID 784, the genesis hash, code presence at the four documented addresses, the receipt hashes and their positions in the blocks returned by the same RPC. It uses only `eth_chainId`, `eth_getCode`, `eth_getBlockByNumber` and `eth_getTransactionReceipt`. It prints the report without request payloads. A provider can see the requested hashes.
 
-For offline use, put raw `eth_getTransactionReceipt` result objects into `receipts` in the shape below. Fill the array with the commitment (type `0x11`), settlement (`0x12`) and, for two-phase jobs, delivery (`0x12`). Preserve RPC hex quantities, topics, log indices and block metadata. Empty and incomplete arrays fail. Keep raw exports private when they contain prompts or application data.
+For offline use, put raw `eth_getTransactionReceipt` result objects into `receipts` in the shape below. Fill the array with the commitment (type `0x11`), settlement (`0x12`) and, for two-phase jobs, delivery (`0x12`). Preserve RPC hex quantities, topics, log indices and block metadata. Empty and incomplete arrays fail. Receipts can carry prompts or application data, so read them before you share them.
 
 ```json
 {
@@ -85,19 +105,21 @@ netCostWei = phaseOnePaidWei + phaseTwoPaidWei - gasRefundWei - valueRefundWei
            = reservedWei - escrowRefundWei - gasRefundWei - valueRefundWei
 ```
 
-Net cost includes any value successfully forwarded. It excludes user transaction gas, scheduler residency and execution charges, and unrelated transfers. If the sponsor also earns a recipient credit, the escrow cost and total balance change may differ. An ambiguous credit to the delivery contract is rejected. Expired jobs, incomplete phases and mixed-job settlements have no supported cost verdict.
+Net cost includes the value sent with a successful callback, shown in `callback.valueWei`. It excludes user transaction gas, scheduler residency and execution charges, and unrelated transfers. If the sponsor also earns a recipient credit, the escrow cost and total balance change may differ. An ambiguous credit to the delivery contract is rejected. Expired jobs, incomplete phases, mixed-job settlements and agent jobs with callbacks disabled have no supported cost verdict.
 
-The decoder covers the short HTTP, LLM and DKMS families and the long HTTP, ZK, FHE, sovereign agent, image, audio, video and persistent agent layouts in the pinned tracker. The tests cover all offset families. Only the LLM and image routes have full local EVM fixtures. This release has no live settled-job fixture.
+The decoder covers the short HTTP, LLM and DKMS families and the long HTTP, ZK, FHE, image, audio, video, sovereign agent and persistent agent families. The sample held no FHE or video job. Their offsets come from the [tracker source](https://github.com/ritual-net/ritual-sc-core/blob/7b0f4399f370f6de87851a552001cefc4c9b8a26/src/async/AsyncJobTracker.sol) and are tested with synthetic input.
 
-## Reproduce the evidence
+Both agent families use the 13-field [`AgentAsyncEnvelope`](https://docs.ritualfoundation.org/#agents). The public tracker source, last updated on 25 October 2026, still reads the agent callback at its earlier positions. Replaying a real agent request against it fails with `phase2 offset too large`. Agent jobs are therefore tested with onchain receipts and have no local EVM case.
+
+## Rebuild the local cases
 
 ```sh
 python3 -m unittest discover -s tests -v
 ```
 
-The offline suite includes removal of each required event, mismatched parties and amounts, deadlines, malformed ABI data, invalid RPC responses, budget edges and CLI exit codes.
+The offline suite covers removal of each required event, mismatched parties and amounts, deadlines, malformed ABI data, invalid RPC responses, budget edges and CLI exit codes.
 
-The independent balance check requires Foundry, curl and Solidity 0.8.28. The tested Forge version is 1.11.0. The following command retrieves checksum-pinned public archives, builds in a temporary directory, runs four local EVM tests, compares each Python result to the wallet's actual available-balance delta, then compares the fixtures byte for byte. It does not connect to a chain.
+The Foundry check needs Foundry, curl and Solidity 0.8.28. The tested Forge version is 1.11.0. The following command retrieves checksum-pinned public archives and builds them in a temporary directory. It runs four local EVM tests, compares each Python result to the change in the wallet's available balance, then compares the fixtures byte for byte. It does not connect to a chain.
 
 ```sh
 python3 integration/rebuild.py
@@ -113,4 +135,4 @@ For offline regeneration, pass `--archives DIR --solc /path/to/solc`. Supply the
 - Ritual core [tracker](https://github.com/ritual-net/ritual-sc-core/blob/7b0f4399f370f6de87851a552001cefc4c9b8a26/src/async/AsyncJobTracker.sol), [delivery](https://github.com/ritual-net/ritual-sc-core/blob/7b0f4399f370f6de87851a552001cefc4c9b8a26/src/async/AsyncDelivery.sol), [wallet](https://github.com/ritual-net/ritual-sc-core/blob/7b0f4399f370f6de87851a552001cefc4c9b8a26/src/wallet/RitualWallet.sol) and [scheduler](https://github.com/ritual-net/ritual-sc-core/blob/7b0f4399f370f6de87851a552001cefc4c9b8a26/src/scheduler/Scheduler.sol).
 - The Foundation's [indexer example](https://github.com/ritual-foundation/ritual-dapp-skills/tree/08783915854e1341a873e3d740b85313ef66d77e/examples/backend-indexer) tracks lifecycle events, and its [scheduled job guide](https://github.com/ritual-foundation/ritual-dapp-skills/blob/08783915854e1341a873e3d740b85313ef66d77e/agents/debugger-reference/scheduled-async-rpc-runbook.md) locates commitments. Cost Replay starts from known receipts and reconciles sponsor payments.
 
-Independent project. [MIT](LICENSE) covers this repository. The optional rebuild downloads external sources into temporary storage. Their own licenses apply, including BSD-3-Clause-Clear for Ritual's contracts.
+Independent project. [MIT](LICENSE) covers this repository. The stored chain-784 receipts are public onchain data. The optional rebuild downloads external sources into temporary storage. Their own licenses apply, including BSD-3-Clause-Clear for Ritual's contracts.
