@@ -4,7 +4,7 @@
 
 What did a Ritual Chain job take from its sponsor's wallet, and did its callback run?
 
-Take [this agent job](https://explorer.ritualfoundation.org/tx/0x6617cd150f5766793800313af99b86da7f35b5087f70ad79aa6f03556fbf4a9f) on chain 784. The `totalAmount` fields of its two settlement receipts add up to 0.100014 RITUAL. The sponsor's balance fell by 18.500015, because the job also sent 18.4 RITUAL with its callback. The balance misleads while a job is running too. For [this image job](https://explorer.ritualfoundation.org/tx/0x1ed206c61d5a48a8750dd9fd0f728f655e8862bc84472cb19d5c47be9c99f839), the wallet set aside 2.2245 RITUAL and the final cost was 0.0515.
+Take [this agent job](https://explorer.ritualfoundation.org/tx/0x6617cd150f5766793800313af99b86da7f35b5087f70ad79aa6f03556fbf4a9f) on chain 784. The `totalAmount` fields of its two settlement receipts add up to 0.100014 RITUAL. The sponsor's balance fell by 18.500015 RITUAL. This includes 18.4 sent with the callback and the net charge after refunds. The balance misleads while a job is running too. For [this image job](https://explorer.ritualfoundation.org/tx/0x1ed206c61d5a48a8750dd9fd0f728f655e8862bc84472cb19d5c47be9c99f839), the wallet set aside 2.2245 RITUAL and the final cost was 0.0515.
 
 Cost Replay reads the two or three system receipts of a job. It matches the events of the wallet, tracker, delivery and scheduler contracts, checks every credit and refund in integer wei, and returns a JSON report with a process exit code. It uses Python 3.9+ and the standard library. Offline replay needs no node, signer, API key or model.
 
@@ -31,11 +31,36 @@ The last command deliberately exits 1. All three receipts in that file have stat
 
 The local cases run pinned Ritual contracts in Foundry with amounts chosen for the test. Their RPC headers are synthetic, executor registration is simulated, and no model runs. They say nothing about current prices.
 
+### Reconcile the stored agent job
+
+The receipt totals above show fees at display precision. The [offline input](examples/live-agent.json)
+stores event logs. Use the event amounts for an exact check. Phase two already
+includes the 18.4 RITUAL transfer. Adding it again would double count it.
+
+| Report field | Wei |
+|---|---:|
+| `phaseOnePaidWei` | 13968000000000 |
+| + `phaseTwoPaidWei` | 18500100189358000000 |
+| − `gasRefundWei` | 99019507921560 |
+| − `valueRefundWei` | 0 |
+| = `netCostWei` | 18500015137850078440 |
+
+Test the inclusive budget locally. The first command exits 0. The second
+returns `budget_exceeded` and exits 1. Both read the same stored receipts.
+
+```sh
+python3 -m ritual_cost audit examples/live-agent.json --max-net-wei 18500015137850078440
+python3 -m ritual_cost audit examples/live-agent.json --max-net-wei 18500015137850078439
+```
+
+The result covers job escrow. See [accounting rules](#accounting-rules) for
+charges outside it. Expired jobs receive no cost verdict in this version.
+
 ## Tested on past jobs
 
 On 29 December 2026, 1,200 random windows of 2,000 blocks held 7,204 settled jobs from nine request families. All of them reconciled. For 73 jobs picked among those that ran alone on their sponsor's account, the replayed cost equals the drop in the sponsor's onchain balance.
 
-Every one of the 2,314 callbacks in that sample succeeded, so `callback_failed` is only tested locally. Another 909 jobs had expired. This version gives them no cost, although [one of them](https://explorer.ritualfoundation.org/tx/0x69861507822be866222b849905a2785cf3903c7622c6e44903fd82881bf6c638) had already paid 0.010005 RITUAL for its first phase and never got a result. More than half of the sampled jobs name a traffic generator in their input, so most of this is test traffic.
+Every one of the 2,314 callbacks in that sample succeeded, so `callback_failed` is only tested locally. The sample also excluded 145 jobs cut by window edges and 909 expired jobs. This version gives them no cost, although [one of them](https://explorer.ritualfoundation.org/tx/0x69861507822be866222b849905a2785cf3903c7622c6e44903fd82881bf6c638) had already paid 0.010005 RITUAL for its first phase and never got a result. More than half of the sampled jobs name a traffic generator in their input, so most of this is test traffic.
 
 ```sh
 python3 integration/live.py                # both stored jobs, under a minute
